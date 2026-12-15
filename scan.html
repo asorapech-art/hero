@@ -370,6 +370,22 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const idStr = idDigits.map(d => d.v).join('');
         return { ok: true, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: Math.round(T * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low, quality: Math.round(best.score * 100) };
       }
+      /** ข้อที่มีปัญหาในแผ่น → ข้อความสั้น ๆ: ฝนเกิน 1 ตัว / ไม่ได้ฝน / ฝนไม่ชัด */
+      function issues(e, ans, low) {
+        const multi = [], blank = [], weak = [];
+        for (let i = 0; i < e.nQ; i++) {
+          if (e.cancel && e.cancel[i]) continue;
+          const a = ans.charAt(i);
+          if (a === '*') multi.push(i + 1); else if (a === '-' || !a) blank.push(i + 1);
+        }
+        (low || []).forEach(i => { if (multi.indexOf(i + 1) < 0 && blank.indexOf(i + 1) < 0 && !(e.cancel && e.cancel[i])) weak.push(i + 1); });
+        const list = (a) => a.length > 10 ? a.slice(0, 10).join(', ') + ` … (รวม ${a.length} ข้อ)` : a.join(', ');
+        const out = [];
+        if (multi.length) out.push(`ฝนเกิน 1 ตัว: ข้อ ${list(multi)}`);
+        if (blank.length) out.push(`ไม่ได้ฝน: ข้อ ${list(blank)}`);
+        if (weak.length) out.push(`ฝนไม่ชัด ควรตรวจ: ข้อ ${list(weak.sort((x, y) => x - y))}`);
+        return out;
+      }
       /** สร้างฟังก์ชันแปลงพิกัดคืน (ผลจาก Worker ส่งฟังก์ชันข้ามมาไม่ได้) */
       function mapFor(quad, rot) {
         return homography(FID, [0, 1, 2, 3].map(i => { const p = quad[(i + rot) % 4]; return [p.x, p.y]; }));
@@ -449,7 +465,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, FID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, FID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
@@ -757,6 +773,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         c.innerHTML = `<div class="text-xl sm:text-2xl font-bold leading-snug">${h(out.who)}</div>
           ${out.pts ? `<div class="text-5xl sm:text-6xl font-black my-1">${h(out.pts)}</div>` : ''}
           ${out.sub2 ? `<div class="text-sm opacity-90">${h(out.sub2)}</div>` : ''}
+          ${(out.issues || []).length ? `<div class="mt-2 rounded-2xl bg-black/30 px-3 py-2 text-left text-sm leading-relaxed">${out.issues.map(x => `<div><i class="fa-solid fa-triangle-exclamation text-amber-300 mr-1"></i>${h(x)}</div>`).join('')}</div>` : ''}
           <div class="lv-cst text-base font-semibold mt-1">${stx}</div>`;
       }
       function hideCard() { if (st) st.ov.querySelector('.lv-card').classList.add('hidden'); }
@@ -875,7 +892,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     refresh();
     const sc = score(res.ans);
     const pts = `${sc.scaled}${E.scaleTo ? '/' + E.scaleTo : ''} คะแนน (ถูก ${sc.right}/${E.nQ})`;
-    const chk = res.ans.includes('*') || res.low.length;
+    const iss = OMR.issues(E, res.ans, res.low);
+    const chk = iss.length > 0;
     if (!ids) return { kind: chk ? 'warn' : 'ok', text: `อ่านแล้ว · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, short: `${res.idRaw} · ${sc.scaled}` };
     if (!who) {
       const nr = near(res.idRaw);
@@ -884,7 +902,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     const dup = !!sent[who];
     sent[who] = res.ans; okCount++;
     return { kind: chk || res.unsure ? 'warn' : 'ok', text: `${dup ? (dupMode === 'both' ? 'เก็บภาพเดิมไว้ด้วย · ' : 'แทนที่ผลเดิม · ') : ''}${who} · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}${res.unsure ? ' · รหัสอ่านไม่ตรงกันทุกภาพ ตรวจชื่อด้วย' : ''}`, short: `${who.split(' ').slice(0, 3).join(' ')} · ${sc.scaled}`,
-      who, pts: ptsOf(res.ans), sub2: `ถูก ${sc.right}/${E.nQ} ข้อ${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, token: id };
+      who, pts: ptsOf(res.ans), sub2: `ถูก ${sc.right}/${E.nQ} ข้อ`, issues: iss, token: id };
   }
   $('go').onclick = () => LIVE.open({
     e: E, title, sub: subText(), onCapture,
