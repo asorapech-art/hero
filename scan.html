@@ -757,7 +757,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
   const pend = {};                                // แผ่นที่ยังไม่ได้คำตอบจากแอป {id: payload}
   const sent = {};                                // ชื่อ → คำตอบที่ส่งแล้ว (กันสแกนแผ่นเดิมซ้ำ)
   let okCount = 0;
-  if (!app) { $('sub').innerHTML = 'เปิดหน้านี้จากแอป: เมนู <b>ตรวจข้อสอบ</b> › แท็บ <b>4. สแกนตรวจ</b> › ปุ่ม <b>เปิดหน้าสแกนเนอร์</b>'; return; }
+  if (!app || app.closed) { $('sub').innerHTML = 'หน้านี้ไม่ได้เชื่อมกับแอป — <b>ปิดแท็บนี้</b> แล้วเปิดจากแอป: เมนู <b>ตรวจข้อสอบ</b> › แท็บ <b>4. สแกนตรวจ</b> › ปุ่ม <b>เปิดหน้าสแกนเนอร์</b>'; return; }
   const post = (m) => { try { app.postMessage(m, '*'); return true; } catch (_) { return false; } };
   const hello = setInterval(() => post({ hero: 'scan-ready' }), 800);
   post({ hero: 'scan-ready' });
