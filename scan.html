@@ -27,11 +27,14 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       const PAGE = { w: 210, h: 297 };
       const FID = [[15, 15], [195, 15], [195, 282], [15, 282]];   // จุดกึ่งกลางสี่เหลี่ยมมุม (มม.)
       const FID_SIZE = 10;
+      // สี่เหลี่ยมกลางขอบซ้าย/ขวา (กระดาษรุ่นใหม่มี 6 สี่เหลี่ยม): บอกทันทีว่าด้านยาวอยู่ไหน (แนวตั้ง/แนวนอน)
+      const MID = [[13.5, 148.5], [196.5, 148.5]], MID_SIZE = 7;
       const BAR = { x: 26, y: 12.5, w: 34, h: 4.5 };               // แถบบอกทิศ (มุมซ้ายบน)
       const R = 2.25;                                              // รัศมีวงคำตอบ
       const GRID_MIN = 0.04;                                       // เกณฑ์ "วงตรงเส้นที่พิมพ์" (ดู gridScore)
-      // ไฟล์สแกนที่เก็บ: เฉพาะในกรอบสี่เหลี่ยมดำ 4 มุม (ขอบนอก)
-      const CROP = { x: FID[0][0] - FID_SIZE / 2, y: FID[0][1] - FID_SIZE / 2, w: FID[1][0] - FID[0][0] + FID_SIZE, h: FID[2][1] - FID[0][1] + FID_SIZE };
+      // ไฟล์สแกนที่เก็บ: กระดาษแนวตั้ง เฉพาะด้านในกรอบสี่เหลี่ยมดำทั้ง 6 (ไม่ติดสี่เหลี่ยม)
+      const CROP = { x: 18, y: 20.5, w: 175, h: 256 };
+      const CROP_OLD = { x: FID[0][0] - FID_SIZE / 2, y: FID[0][1] - FID_SIZE / 2, w: FID[1][0] - FID[0][0] + FID_SIZE, h: FID[2][1] - FID[0][1] + FID_SIZE };
       /** ผังกระดาษของชุดข้อสอบ: ตำแหน่งวงทุกวง (มม.) */
       function layout(e) {
         const digits = e.idMode === 'no' ? 2 : (e.idDigits || 5);
@@ -67,6 +70,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const fitSize = (s, size, maxW) => { const n = String(s || '').replace(/[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]/g, '').length; const w = n * size * 0.56; return w > maxW ? Math.max(2.4, Math.floor(size * maxW / w * 10) / 10) : size; };
         let g = '';
         FID.forEach(([x, y]) => { g += `<rect x="${x - FID_SIZE / 2}" y="${y - FID_SIZE / 2}" width="${FID_SIZE}" height="${FID_SIZE}" fill="#000"/>`; });
+        MID.forEach(([x, y]) => { g += `<rect x="${x - MID_SIZE / 2}" y="${y - MID_SIZE / 2}" width="${MID_SIZE}" height="${MID_SIZE}" fill="#000"/>`; });
         g += `<rect x="${BAR.x}" y="${BAR.y}" width="${BAR.w}" height="${BAR.h}" fill="#000"/>`;
         // หัวกระดาษ
         const hx = 22, hw = L.idX0 - 8 - hx;
@@ -298,7 +302,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           // กระดาษ A5 สองแผ่นที่ยังไม่ตัด: มุมของอีกแผ่นจะอยู่ข้างในกรอบที่ผิด
           const meanN = ns.reduce((x, y) => x + y, 0) / 4;
           if (!squareish(o)) continue;
-          if (top.some(t => set.indexOf(t) < 0 && t.fill > 0.8 && t.n > meanN * 0.6 && t.n < meanN * 1.6 && insideQuad(o, t, sz * 0.6))) continue;
+          const nearMid = (t) => [0, 1, 2, 3].some(i => { const a = o[i], b = o[(i + 1) % 4]; return Math.hypot(t.x - (a.x + b.x) / 2, t.y - (a.y + b.y) / 2) < sz * 2.2; });
+          if (top.some(t => set.indexOf(t) < 0 && t.fill > 0.8 && t.n > meanN * 0.6 && t.n < meanN * 1.6 && !nearMid(t) && insideQuad(o, t, sz * 0.6))) continue;
           const score = ar * sizeOk * sizeOk / ratio;
           if (score > bestScore) { bestScore = score; best = o; }
           if (all) cands.push({ o, score });
@@ -378,7 +383,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
             if (score < 0.25) continue;
             sawBar = true;
             const grid = gridScore(S, L);
-            if (!one || grid > one.grid) one = { rot, map, S, score, grid, f };
+            // กระดาษ 6 สี่เหลี่ยม: ต้องเห็นสี่เหลี่ยมกลางขอบซ้าย-ขวาตรงตำแหน่ง (ยืนยันแนวตั้ง/แนวนอน)
+            const mid = MID.reduce((a, [mx, my]) => a + (paper - S.rectFill(mx - MID_SIZE / 2 + 0.6, my - MID_SIZE / 2 + 0.6, MID_SIZE - 1.2, MID_SIZE - 1.2)) / Math.max(paper, 1), 0) / 2;
+            const c = { rot, map, S, score, grid, f, mid: mid > 0.35 };
+            if (!one || (c.mid && !one.mid) || (c.mid === one.mid && grid > one.grid)) one = c;
           }
           if (one && one.grid >= GRID_MIN) { best = one; break; }
         }
@@ -398,6 +406,11 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         });
         const idStr = idDigits.map(d => d.v).join('');
         return { ok: true, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: Math.round(T * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low, quality: Math.round(best.score * 100) };
+      }
+      /** ไฟล์สแกนที่เก็บไว้ครอบส่วนไหนของกระดาษ (ดูจากสัดส่วนภาพ): รุ่นใหม่ในกรอบ 6 สี่เหลี่ยม / รุ่นก่อน 4 มุม / ทั้งหน้า */
+      function frameOf(W, H) {
+        const r = H / W;
+        return [CROP, CROP_OLD, { x: 0, y: 0, w: PAGE.w, h: PAGE.h }].sort((a, b) => Math.abs(r - a.h / a.w) - Math.abs(r - b.h / b.w))[0];
       }
       /** ข้อที่มีปัญหาในแผ่น → ข้อความสั้น ๆ: ฝนเกิน 1 ตัว / ไม่ได้ฝน / ฝนไม่ชัด */
       function issues(e, ans, low) {
@@ -494,7 +507,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, FID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, FID, MID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
