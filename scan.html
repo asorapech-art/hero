@@ -29,6 +29,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       const FID_SIZE = 10;
       const BAR = { x: 26, y: 12.5, w: 34, h: 4.5 };               // แถบบอกทิศ (มุมซ้ายบน)
       const R = 2.25;                                              // รัศมีวงคำตอบ
+      // ไฟล์สแกนที่เก็บ: เฉพาะในกรอบสี่เหลี่ยมดำ 4 มุม (ขอบนอก)
+      const CROP = { x: FID[0][0] - FID_SIZE / 2, y: FID[0][1] - FID_SIZE / 2, w: FID[1][0] - FID[0][0] + FID_SIZE, h: FID[2][1] - FID[0][1] + FID_SIZE };
       /** ผังกระดาษของชุดข้อสอบ: ตำแหน่งวงทุกวง (มม.) */
       function layout(e) {
         const digits = e.idMode === 'no' ? 2 : (e.idDigits || 5);
@@ -403,23 +405,24 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const sw = src.naturalWidth || src.videoWidth || src.width, sh = src.naturalHeight || src.videoHeight || src.height;
         const c0 = document.createElement('canvas'); c0.width = sw; c0.height = sh;
         const x0 = c0.getContext('2d', { willReadFrequently: true }); x0.drawImage(src, 0, 0, sw, sh);
-        const r = warpData(x0.getImageData(0, 0, sw, sh).data, sw, sh, res.map, res.scale, outW);
+        const r = warpData(x0.getImageData(0, 0, sw, sh).data, sw, sh, res.map, res.scale, outW, true);
         const out = document.createElement('canvas'); out.width = r.W; out.height = r.H;
         const oc = out.getContext('2d'); const od = oc.createImageData(r.W, r.H); od.data.set(r.data);
         oc.putImageData(od, 0, 0);
         return out;
       }
       /** ดัดภาพ (ส่วนคำนวณล้วน ใช้ใน Worker ได้) → {data RGBA, W, H} */
-      function warpData(sd, sw, sh, map, scale, outW) {
+      function warpData(sd, sw, sh, map, scale, outW, crop) {
         const res = { map, scale };
-        const W = outW || 1240, H = Math.round(W * PAGE.h / PAGE.w);
+        const B = crop ? CROP : { x: 0, y: 0, w: PAGE.w, h: PAGE.h };
+        const W = outW || 1240, H = Math.round(W * B.h / B.w);
         const k = 1 / (res.scale || 1);
         const g = new Float32Array(W * H);
         const lum = (i) => (sd[i] * 299 + sd[i + 1] * 587 + sd[i + 2] * 114) / 1000;
         for (let y = 0; y < H; y++) {
-          const my = y * PAGE.h / H;
+          const my = B.y + y * B.h / H;
           for (let x = 0; x < W; x++) {
-            const [u0, v0] = res.map(x * PAGE.w / W, my);
+            const [u0, v0] = res.map(B.x + x * B.w / W, my);
             const u = u0 * k, v = v0 * k;
             const xi = Math.floor(u), yi = Math.floor(v);
             if (xi < 0 || yi < 0 || xi >= sw - 1 || yi >= sh - 1) { g[y * W + x] = 255; continue; }
@@ -446,7 +449,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, FID, BAR, R };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, FID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
@@ -457,7 +460,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         'onmessage=function(ev){var m=ev.data,out;try{var G=OMR.grayFrom(new Uint8ClampedArray(m.buf),m.W,m.H);' +
         'if(m.cmd==="detect"){var f=OMR.findFiducials(G);out={f:f,glare:f?OMR.glare(G,f):0};}' +
         'else if(m.cmd==="read"){var r=OMR.read(G,m.e);if(r.map)delete r.map;out=r;}' +
-        'else if(m.cmd==="warp"){var x=OMR.warpData(new Uint8ClampedArray(m.buf),m.W,m.H,OMR.mapFor(m.quad,m.rot),m.scale,m.outW);postMessage({id:m.id,out:{W:x.W,H:x.H,buf:x.data.buffer}},[x.data.buffer]);return;}' +
+        'else if(m.cmd==="warp"){var x=OMR.warpData(new Uint8ClampedArray(m.buf),m.W,m.H,OMR.mapFor(m.quad,m.rot),m.scale,m.outW,true);postMessage({id:m.id,out:{W:x.W,H:x.H,buf:x.data.buffer}},[x.data.buffer]);return;}' +
         '}catch(e){out={error:String(e&&e.message||e)};}postMessage({id:m.id,out:out});};';
       function get() {
         if (w || dead) return w;
@@ -472,7 +475,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const G = OMR.grayFrom(m.d, m.W, m.H);
         if (m.cmd === 'detect') { const f = OMR.findFiducials(G); return { f, glare: f ? OMR.glare(G, f) : 0 }; }
         if (m.cmd === 'read') { const r = OMR.read(G, m.e); delete r.map; return r; }
-        const x = OMR.warpData(m.d, m.W, m.H, OMR.mapFor(m.quad, m.rot), m.scale, m.outW);
+        const x = OMR.warpData(m.d, m.W, m.H, OMR.mapFor(m.quad, m.rot), m.scale, m.outW, true);
         return { W: x.W, H: x.H, buf: x.data.buffer };
       }
       /** m = {cmd, d: Uint8ClampedArray RGBA, W, H, ...} */
@@ -518,7 +521,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       const sndWarn = () => { tone(330, 0.25, 'square'); try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (_) {} };
       const h = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-      /** opts = {e, title, sub, onCapture(res, cap) → Promise<{kind:'ok'|'warn'|'dup'|'err', text, score}>, onClose(), onBlocked(err)} */
+      /** opts = {e, title, sub, onCapture(res, cap) → Promise<{kind:'ok'|'warn'|'dup'|'err', text, score, who, pts, token}>, onClose(), onBlocked(err)}
+       *  who/pts = แสดงการ์ดชื่อ+คะแนนตัวใหญ่ · token = ใช้ mark(token, 'saved'|'err') บอกสถานะบันทึกภายหลัง */
       async function open(opts) {
         close();
         const ov = document.createElement('div');
@@ -528,6 +532,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           <video playsinline muted autoplay class="absolute inset-0 w-full h-full object-contain"></video>
           <canvas class="lv-cv absolute inset-0 w-full h-full pointer-events-none"></canvas>
           <div class="lv-flash absolute inset-0 pointer-events-none opacity-0 transition-opacity duration-300"></div>
+          <div class="lv-card hidden absolute left-1/2 -translate-x-1/2 top-[18%] w-[min(92vw,30rem)] rounded-3xl px-5 py-4 text-center shadow-2xl pointer-events-none"></div>
+          <div class="lv-ask hidden absolute inset-x-0 top-1/2 -translate-y-1/2 mx-auto w-[min(94vw,32rem)] rounded-3xl bg-slate-900/95 border border-white/20 p-5 text-center shadow-2xl"></div>
           <div class="absolute top-0 inset-x-0 p-3 flex items-center gap-2 bg-gradient-to-b from-black/80 to-transparent">
             <div class="min-w-0"><div class="font-bold truncate">${h(opts.title || 'สแกนกระดาษคำตอบ')}</div><div class="lv-sub text-xs text-white/70 truncate">${h(opts.sub || '')}</div></div>
             <button type="button" class="lv-torch ml-auto hidden w-11 h-11 rounded-full bg-white/15" title="ไฟฉาย"><i class="fa-solid fa-bolt"></i></button>
@@ -703,6 +709,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       async function capture(center) {
         const { opts } = st;
         st.busy = true;
+        hideCard();
         st.say('<i class="fas fa-spinner fa-spin mr-1"></i>กำลังอ่าน...', 'bg-sky-600/80');
         const r = await readStable();
         if (!st) return;
@@ -720,6 +727,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         out = out || { kind: 'ok', text: 'บันทึกแล้ว' };
         if (out.kind === 'ok') sndOk(); else if (out.kind !== 'dup') sndWarn();
         st.say(h(out.text), out.kind === 'ok' ? 'bg-emerald-600' : out.kind === 'dup' ? 'bg-slate-600' : out.kind === 'warn' ? 'bg-amber-500' : 'bg-rose-600');
+        if (out.who) card(out);
         if (out.kind !== 'dup') {
           st.last.unshift(out);
           st.ov.querySelector('.lv-last').innerHTML = st.last.slice(0, 12).map(x => `<span class="shrink-0 rounded-lg px-2 py-1 text-xs ${x.kind === 'ok' ? 'bg-emerald-600/80' : x.kind === 'warn' ? 'bg-amber-500/80' : 'bg-rose-600/80'}">${h(x.short || x.text)}</span>`).join('');
@@ -730,6 +738,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       function close(silent) {
         if (!st) return;
         const s = st; st = null;
+        if (s.askDone) { try { s.askDone(null); } catch (_) {} }
         clearTimeout(s.timer);
         try { s.stream && s.stream.getTracks().forEach(t => t.stop()); } catch (_) {}
         try { s.lock && s.lock.release(); } catch (_) {}
@@ -738,6 +747,43 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         if (!silent && s.opts.onClose) s.opts.onClose();
       }
       function setSub(t) { if (st) st.ov.querySelector('.lv-sub').textContent = t; }
+      /** การ์ดผลตัวใหญ่: ชื่อ + คะแนน + สถานะบันทึก (ค้างไว้จนแผ่นถัดไป) */
+      function card(out) {
+        const c = st.ov.querySelector('.lv-card');
+        const bg = out.kind === 'ok' ? 'bg-emerald-600/95' : out.kind === 'dup' ? 'bg-slate-700/95' : out.kind === 'warn' ? 'bg-amber-500/95' : 'bg-rose-600/95';
+        c.className = `lv-card absolute left-1/2 -translate-x-1/2 top-[18%] w-[min(92vw,30rem)] rounded-3xl px-5 py-4 text-center shadow-2xl pointer-events-none ${bg}`;
+        c.dataset.token = out.token == null ? '' : String(out.token);
+        const stx = out.kind === 'dup' ? '<i class="fa-solid fa-circle-check mr-1"></i>บันทึกไว้แล้ว' : out.saved ? '<i class="fa-solid fa-circle-check mr-1"></i>บันทึกแล้ว' : '<i class="fas fa-spinner fa-spin mr-1"></i>กำลังบันทึก...';
+        c.innerHTML = `<div class="text-xl sm:text-2xl font-bold leading-snug">${h(out.who)}</div>
+          ${out.pts ? `<div class="text-5xl sm:text-6xl font-black my-1">${h(out.pts)}</div>` : ''}
+          ${out.sub2 ? `<div class="text-sm opacity-90">${h(out.sub2)}</div>` : ''}
+          <div class="lv-cst text-base font-semibold mt-1">${stx}</div>`;
+      }
+      function hideCard() { if (st) st.ov.querySelector('.lv-card').classList.add('hidden'); }
+      /** สถานะบันทึกของแผ่นที่สแกนแล้ว (มาทีหลัง) */
+      function mark(token, state, text) {
+        if (!st) return;
+        const c = st.ov.querySelector('.lv-card');
+        if (c.dataset.token !== String(token)) { if (state === 'err') note(text || 'บันทึกไม่สำเร็จ', 'err'); return; }
+        const t = c.querySelector('.lv-cst');
+        if (state === 'saved') t.innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>บันทึกแล้ว';
+        else { t.innerHTML = '<i class="fa-solid fa-triangle-exclamation mr-1"></i>' + h(text || 'บันทึกไม่สำเร็จ'); c.classList.remove('bg-emerald-600/95'); c.classList.add('bg-rose-600/95'); sndWarn(); }
+      }
+      /** ถามครูระหว่างสแกน (กล้องหยุดรอ) → Promise<key|null> · choices = [{k, label, cls}] */
+      function ask(text, choices) {
+        if (!st) return Promise.resolve(null);
+        hideCard();
+        sndWarn();
+        const box = st.ov.querySelector('.lv-ask');
+        box.innerHTML = `<div class="text-lg font-semibold mb-4">${text}</div><div class="grid gap-2">${choices.map(c => `<button type="button" class="lv-ch rounded-2xl px-4 py-3 text-lg font-bold ${c.cls || 'bg-white/15'}" data-k="${h(c.k)}">${h(c.label)}</button>`).join('')}</div>`;
+        box.classList.remove('hidden');
+        st.say('รอเลือก...', 'bg-amber-500');
+        return new Promise(res => {
+          const done = (k) => { if (st) box.classList.add('hidden'); st && (st.askDone = null); res(k); };
+          st.askDone = done;
+          box.querySelectorAll('.lv-ch').forEach(b => { b.onclick = () => done(b.dataset.k); });
+        });
+      }
       /** แจ้งผลที่มาทีหลัง (เช่น บันทึกไม่สำเร็จ) ระหว่างสแกนอยู่ */
       function note(text, kind) {
         if (!st) return;
@@ -746,7 +792,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         st.last.unshift({ kind, text, short: text.slice(0, 24) });
         st.ov.querySelector('.lv-last').innerHTML = st.last.slice(0, 12).map(x => `<span class="shrink-0 rounded-lg px-2 py-1 text-xs ${x.kind === 'ok' ? 'bg-emerald-600/80' : x.kind === 'warn' ? 'bg-amber-500/80' : 'bg-rose-600/80'}">${h(x.short || x.text)}</span>`).join('');
       }
-      return { open, close, setSub, note, get on() { return !!st; } };
+      return { open, close, setSub, note, mark, ask, get on() { return !!st; } };
     })();
 
 (function () {
@@ -771,6 +817,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       clearInterval(hello); E = d.e; title = d.title; sub = d.sub; ids = d.ids || null;
       $('sub').textContent = `${title} · ${sub}`; $('go').classList.remove('hidden'); $('msg').textContent = '';
     }
+    if (d.hero === 'saved') LIVE.mark(d.id, d.state === 'saved' ? 'saved' : 'err', d.text ? 'บันทึกไม่สำเร็จ: ' + d.text : '');
     if (d.hero === 'result' && pend[d.id]) {
       delete pend[d.id];
       if (d.sub) sub = d.sub;
@@ -801,12 +848,23 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     return c.length === 1 ? ids[c[0]] : null;
   }
   /** อ่านได้ → แจ้งผลทันที (จับคู่ชื่อ/คิดคะแนนเอง) แล้วส่งเข้าแอปเบื้องหลัง ไม่ต้องรอ */
-  function onCapture(res, cap) {
+  async function onCapture(res, cap) {
     const key = E.idMode === 'no' ? (res.id ? String(Number(res.id)) : '') : res.id;
     const who = ids ? ids[key] : null;
-    if (who && sent[who] === res.ans) return Promise.resolve({ kind: 'dup', text: `${who} ส่งแล้ว — วางแผ่นถัดไป` });
+    const ptsOf = (a) => { const c = score(a); return `${c.scaled}${E.scaleTo ? '/' + E.scaleTo : ''}`; };
+    if (who && sent[who] === res.ans) return { kind: 'dup', text: `${who} ส่งแล้ว — วางแผ่นถัดไป`, who, pts: ptsOf(res.ans) };
+    // สแกนคนเดิมซ้ำแต่คำตอบต่าง → ถามว่าเก็บผลไหน
+    let dupMode = '';
+    if (who && sent[who] != null) {
+      const esc = (t) => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      dupMode = await LIVE.ask(`<b>${esc(who)}</b> สแกนไปแล้ว<br><span class="text-base font-normal">เดิม ${esc(ptsOf(sent[who]))} คะแนน · แผ่นนี้ ${esc(ptsOf(res.ans))} คะแนน</span><br>จะเก็บแบบไหน?`, [
+        { k: 'new', label: `ใช้แผ่นใหม่ (${ptsOf(res.ans)})`, cls: 'bg-emerald-600' },
+        { k: 'old', label: `เก็บของเดิม (${ptsOf(sent[who])})`, cls: 'bg-slate-600' },
+        { k: 'both', label: 'เก็บภาพทั้ง 2 แผ่น (คะแนนใช้แผ่นใหม่)', cls: 'bg-sky-700' }]);
+      if (!dupMode || dupMode === 'old') return { kind: 'dup', text: `เก็บผลเดิมของ ${who} — วางแผ่นถัดไป`, who, pts: ptsOf(sent[who]) };
+    }
     const id = ++seq;
-    const msg = { hero: 'cap', sid, id, res: { id: res.id, idRaw: res.idRaw, ans: res.ans, low: res.low, quality: res.quality, unsure: res.unsure } };
+    const msg = { hero: 'cap', sid, id, dupMode, res: { id: res.id, idRaw: res.idRaw, ans: res.ans, low: res.low, quality: res.quality, unsure: res.unsure } };
     const p = pend[id] = { msg, at: Date.now(), ready: false };
     // ภาพย่อ + ภาพเอกสาร (ทำใน Worker) แล้วค่อยส่ง
     let view = null;
@@ -818,14 +876,15 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     const sc = score(res.ans);
     const pts = `${sc.scaled}${E.scaleTo ? '/' + E.scaleTo : ''} คะแนน (ถูก ${sc.right}/${E.nQ})`;
     const chk = res.ans.includes('*') || res.low.length;
-    if (!ids) return Promise.resolve({ kind: chk ? 'warn' : 'ok', text: `อ่านแล้ว · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, short: `${res.idRaw} · ${sc.scaled}` });
+    if (!ids) return { kind: chk ? 'warn' : 'ok', text: `อ่านแล้ว · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, short: `${res.idRaw} · ${sc.scaled}` };
     if (!who) {
       const nr = near(res.idRaw);
-      return Promise.resolve({ kind: 'warn', text: `อ่าน${E.idMode === 'no' ? 'เลขที่' : 'รหัส'}ได้ "${res.idRaw}" ไม่พบในรายชื่อ${nr ? ` — น่าจะเป็น ${nr} (กดยืนยันในแอป)` : ' — เลือกชื่อในแอปภายหลัง'}`, short: `? ${res.idRaw} · ${sc.scaled}` });
+      return { kind: 'warn', text: `อ่าน${E.idMode === 'no' ? 'เลขที่' : 'รหัส'}ได้ "${res.idRaw}" ไม่พบในรายชื่อ${nr ? ` — น่าจะเป็น ${nr} (กดยืนยันในแอป)` : ' — เลือกชื่อในแอปภายหลัง'}`, short: `? ${res.idRaw} · ${sc.scaled}` };
     }
     const dup = !!sent[who];
     sent[who] = res.ans; okCount++;
-    return Promise.resolve({ kind: chk || res.unsure ? 'warn' : 'ok', text: `${dup ? 'แทนที่ผลเดิม · ' : ''}${who} · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}${res.unsure ? ' · รหัสอ่านไม่ตรงกันทุกภาพ ตรวจชื่อด้วย' : ''}`, short: `${who.split(' ').slice(0, 3).join(' ')} · ${sc.scaled}` });
+    return { kind: chk || res.unsure ? 'warn' : 'ok', text: `${dup ? (dupMode === 'both' ? 'เก็บภาพเดิมไว้ด้วย · ' : 'แทนที่ผลเดิม · ') : ''}${who} · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}${res.unsure ? ' · รหัสอ่านไม่ตรงกันทุกภาพ ตรวจชื่อด้วย' : ''}`, short: `${who.split(' ').slice(0, 3).join(' ')} · ${sc.scaled}`,
+      who, pts: ptsOf(res.ans), sub2: `ถูก ${sc.right}/${E.nQ} ข้อ${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, token: id };
   }
   $('go').onclick = () => LIVE.open({
     e: E, title, sub: subText(), onCapture,
