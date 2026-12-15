@@ -897,7 +897,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     if (!ids) return { kind: chk ? 'warn' : 'ok', text: `อ่านแล้ว · ${pts}${chk ? ' · มีข้อควรตรวจซ้ำ' : ''}`, short: `${res.idRaw} · ${sc.scaled}` };
     if (!who) {
       const nr = near(res.idRaw);
-      return { kind: 'warn', text: `อ่าน${E.idMode === 'no' ? 'เลขที่' : 'รหัส'}ได้ "${res.idRaw}" ไม่พบในรายชื่อ${nr ? ` — น่าจะเป็น ${nr} (กดยืนยันในแอป)` : ' — เลือกชื่อในแอปภายหลัง'}`, short: `? ${res.idRaw} · ${sc.scaled}` };
+      return { kind: 'warn', text: `อ่าน${E.idMode === 'no' ? 'เลขที่' : 'รหัส'}ได้ "${res.idRaw}" ไม่พบในรายชื่อ${nr ? ` — น่าจะเป็น ${nr} (กดยืนยันในแอป)` : ' — เลือกชื่อในแอปภายหลัง'}`, short: `? ${res.idRaw} · ${sc.scaled}`,
+        who: `ไม่พบรายชื่อ (อ่านได้ ${res.idRaw || '—'})`, pts: ptsOf(res.ans), sub2: `ถูก ${sc.right}/${E.nQ} ข้อ · เก็บภาพไว้ เลือกนักเรียนได้ที่แท็บผลในแอป`, issues: iss, token: id };
     }
     const dup = !!sent[who];
     sent[who] = res.ans; okCount++;
