@@ -36,7 +36,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       const CROP = { x: 18, y: 20.5, w: 175, h: 256 };
       const CROP_OLD = { x: FID[0][0] - FID_SIZE / 2, y: FID[0][1] - FID_SIZE / 2, w: FID[1][0] - FID[0][0] + FID_SIZE, h: FID[2][1] - FID[0][1] + FID_SIZE };
       /** ผังกระดาษของชุดข้อสอบ: ตำแหน่งวงทุกวง (มม.) */
-      function layout(e) {
+      /** วงใหญ่ (กระดาษ A5) ใช้ได้เมื่อข้อสอบไม่เกิน 57 ข้อ (3 คอลัมน์ x 19 แถว) */
+      const canBig = (e) => e.nQ <= 57;
+      function layout(e, big) {
+        big = !!big && canBig(e);
         const digits = e.idMode === 'no' ? 2 : (e.idDigits || 5);
         const idColW = 6.2, idRowH = 5.6;
         const idX0 = 193 - digits * idColW;
@@ -46,24 +49,26 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           for (let r = 0; r < 10; r++) col.push([idX0 + k * idColW + idColW / 2, 37 + r * idRowH]);
           id.push(col);
         }
-        const perCol = 25, rowH = 6.8, colW = 45, choiceW = 6.5;
-        const nCols = Math.ceil(e.nQ / perCol);
+        // big = วงใหญ่สำหรับพิมพ์ครึ่ง A4 (A5): วง/ระยะใหญ่ขึ้น แบ่ง 1–3 คอลัมน์ให้แถวเท่า ๆ กัน
+        const nCols = big ? (e.nQ <= 19 ? 1 : e.nQ <= 38 ? 2 : 3) : Math.ceil(e.nQ / 25);
+        const perCol = big ? Math.ceil(e.nQ / nCols) : 25, rowH = big ? 9 : 6.8, choiceW = big ? (e.nChoice >= 5 ? 8.6 : 9.4) : 6.5;
+        const colW = big ? Math.min(60, 180 / nCols) : 45;
         const x0 = 15 + (180 - nCols * colW) / 2;
         const y0 = 101;
         const q = [];
         for (let i = 0; i < e.nQ; i++) {
           const c = Math.floor(i / perCol), r = i % perCol;
-          const bx = x0 + c * colW + 13;
+          const bx = x0 + c * colW + (big ? 15 : 13);
           const row = [];
           for (let j = 0; j < e.nChoice; j++) row.push([bx + j * choiceW, y0 + r * rowH]);
-          q.push({ n: i + 1, numX: bx - 5.5, y: y0 + r * rowH, b: row });
+          q.push({ n: i + 1, numX: bx - (big ? 6.5 : 5.5), y: y0 + r * rowH, b: row });
         }
-        return { digits, id, idX0, idColW, q, nCols, x0, y0, colW, rowH, perCol, choiceW };
+        return { digits, id, idX0, idColW, q, nCols, x0, y0, colW, rowH, perCol, choiceW, big, R: big ? 3 : R, fs: big ? 4 : 3.2 };
       }
 
       /* ---------- วาดกระดาษคำตอบ 1 แผ่น (SVG มม.) ---------- */
       function sheetSvg(e, stu) {
-        const L = layout(e);
+        const L = layout(e, e._big);
         const lab = LABELS[e.labels] || LABELS.th;
         const t = (x, y, s, size, extra) => `<text x="${x}" y="${y}" font-size="${size}" ${extra || ''}>${esc(s)}</text>`;
         // ข้อความยาว (ชื่อชุด/ชื่อนักเรียน) ย่อขนาดให้อยู่ในความกว้าง ไม่ล้นไปทับช่องรหัส
@@ -90,8 +95,12 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         line(66, e.idMode === 'no' ? 'รหัสชุด' : 'รหัสนักเรียน', stu ? (e.idMode === 'no' ? '' : String(stu.code || '')) : '');
         // คำแนะนำ
         g += `<rect x="${hx}" y="72" width="${hw}" height="17" rx="1.5" fill="#f5f5f5" stroke="#ccc" stroke-width="0.25"/>`;
-        g += t(hx + 2, 77, 'ใช้ดินสอ 2B ฝนให้เต็มวง ห้ามฝนเกิน 1 วงต่อข้อ', 3, 'fill="#333"');
-        g += t(hx + 2, 82, 'ถ้าเปลี่ยนคำตอบ ลบให้สะอาด · ห้ามพับหรือเขียนทับสี่เหลี่ยมดำ', 3, 'fill="#333"');
+        // คำชี้แจง: ครูแก้ได้ในแท็บตั้งค่า (2 บรรทัด) · เว้นว่าง = ข้อความมาตรฐาน
+        const note = String(e.paperNote || '').split('\n').map(x => x.trim()).filter(Boolean);
+        const n1 = note[0] || 'ใช้ดินสอ 2B ฝนให้เต็มวง ห้ามฝนเกิน 1 วงต่อข้อ';
+        const n2 = note.length ? (note[1] || '') : 'ถ้าเปลี่ยนคำตอบ ลบให้สะอาด · ห้ามพับหรือเขียนทับสี่เหลี่ยมดำ';
+        g += t(hx + 2, 77, n1, fitSize(n1, 3, hw - 4), 'fill="#333"');
+        if (n2) g += t(hx + 2, 82, n2, fitSize(n2, 3, hw - 4), 'fill="#333"');
         g += t(hx + 2, 87, 'ตัวอย่างฝนถูก', 3, 'fill="#333"');
         g += `<circle cx="${hx + 25}" cy="86" r="1.8" fill="#222"/><circle cx="${hx + 31}" cy="86" r="1.8" fill="none" stroke="#666" stroke-width="0.3"/>`;
         // ช่องรหัส
@@ -110,14 +119,14 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         });
         // ส่วนคำตอบ
         for (let c = 0; c < L.nCols; c++) {
-          const bx = L.x0 + c * L.colW + 13;
-          for (let j = 0; j < e.nChoice; j++) g += t(bx + j * L.choiceW, L.y0 - 5, lab[j], 3.2, 'text-anchor="middle" font-weight="700"');
+          const bx = L.x0 + c * L.colW + (L.big ? 15 : 13);
+          for (let j = 0; j < e.nChoice; j++) g += t(bx + j * L.choiceW, L.y0 - (L.big ? 6 : 5), lab[j], L.fs, 'text-anchor="middle" font-weight="700"');
           if (c) g += `<line x1="${L.x0 + c * L.colW + 1}" y1="${L.y0 - 8}" x2="${L.x0 + c * L.colW + 1}" y2="${L.y0 + (L.perCol - 0.5) * L.rowH}" stroke="#ddd" stroke-width="0.25"/>`;
         }
         L.q.forEach(q => {
           if ((q.n - 1) % 5 === 0 && (q.n - 1) % L.perCol) g += `<line x1="${q.numX - 5}" y1="${q.y - L.rowH / 2}" x2="${q.b[q.b.length - 1][0] + 4}" y2="${q.y - L.rowH / 2}" stroke="#e5e5e5" stroke-width="0.25"/>`;
-          g += t(q.numX, q.y + 1.2, String(q.n), 3.2, 'text-anchor="end" font-weight="700"');
-          q.b.forEach(([x, y], j) => { g += `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="#555" stroke-width="0.3"/><text x="${x}" y="${y + 1}" font-size="2.6" text-anchor="middle" fill="#bbb">${lab[j]}</text>`; });
+          g += t(q.numX, q.y + (L.big ? 1.5 : 1.2), String(q.n), L.fs, 'text-anchor="end" font-weight="700"');
+          q.b.forEach(([x, y], j) => { g += `<circle cx="${x}" cy="${y}" r="${L.R}" fill="none" stroke="#555" stroke-width="${L.big ? 0.35 : 0.3}"/><text x="${x}" y="${y + (L.big ? 1.3 : 1)}" font-size="${L.big ? 3.4 : 2.6}" text-anchor="middle" fill="#bbb">${lab[j]}</text>`; });
         });
         g += t(22, 291.5, `${e.id || ''} · ${e.nQ} ข้อ${stu ? ` · ${stu.roomName} เลขที่ ${stu.no}` : ''}`, 2.6, 'fill="#999"');
         return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" width="210mm" height="297mm" font-family="Sarabun, Tahoma, sans-serif">${g}</svg>`;
@@ -325,9 +334,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           }
           return n ? s / n : 255;
         };
-        const fillAt = (cx, cy) => {
-          const inner = disc(cx, cy, 0, R * 0.62, 0.3);
-          const ring = disc(cx, cy, R + 0.65, R + 1.0, 0.25);
+        const fillAt = (cx, cy, r0) => {
+          const r = r0 || R;
+          const inner = disc(cx, cy, 0, r * 0.62, r > R ? 0.4 : 0.3);
+          const ring = disc(cx, cy, r + 0.65, r + 1.0, 0.25);
           return Math.max(0, Math.min(1, 1 - inner / Math.max(ring, 1)));
         };
         const rectFill = (x, y, w, h) => {
@@ -346,8 +356,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         let s = 0, n = 0;
         for (let i = 0; i < pts.length; i += step) {
           const [cx, cy] = pts[i];
-          const ring = S.disc(cx, cy, R - 0.3, R + 0.2, 0.2);
-          const out = S.disc(cx, cy, R + 0.7, R + 1.1, 0.25);
+          const r = L.R || R;
+          const ring = S.disc(cx, cy, r - 0.3, r + 0.2, 0.2);
+          const out = S.disc(cx, cy, r + 0.7, r + 1.1, 0.25);
           s += (out - ring) / Math.max(out, 1); n++;
         }
         return n ? s / n : 0;
@@ -367,7 +378,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       function read(G, e) {
         const cands = findFiducials(G, true);
         if (!cands.length) return { ok: false, error: 'หาสี่เหลี่ยมดำ 4 มุมไม่เจอ — ถ่ายให้เห็นมุมกระดาษครบ 4 มุม ไม่มีเงาบัง และไม่เอียงมาก' };
-        const L = layout(e);
+        // แบบวงปกติ (A4) และวงใหญ่ (A5) → เลือกแบบที่วงตรงเส้นที่พิมพ์มากที่สุด
+        const Ls = canBig(e) ? [layout(e, false), layout(e, true)] : [layout(e, false)];
         let best = null, sawBar = false;
         // ลองชุดมุมที่ดีที่สุดก่อน ถ้าวงคำตอบไม่ตรงเส้นที่พิมพ์ (มุมมาจากกระดาษแผ่นอื่น) → ลองชุดถัดไป
         for (const f of cands) {
@@ -382,19 +394,20 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
             const score = (paper - bar) / Math.max(paper, 1);
             if (score < 0.25) continue;
             sawBar = true;
-            const grid = gridScore(S, L);
+            let grid = -1, Lb = Ls[0];
+            Ls.forEach(Lx => { const gx = gridScore(S, Lx); if (gx > grid) { grid = gx; Lb = Lx; } });
             // กระดาษ 6 สี่เหลี่ยม: ต้องเห็นสี่เหลี่ยมกลางขอบซ้าย-ขวาตรงตำแหน่ง (ยืนยันแนวตั้ง/แนวนอน)
             const mid = MID.reduce((a, [mx, my]) => a + (paper - S.rectFill(mx - MID_SIZE / 2 + 0.6, my - MID_SIZE / 2 + 0.6, MID_SIZE - 1.2, MID_SIZE - 1.2)) / Math.max(paper, 1), 0) / 2;
-            const c = { rot, map, S, score, grid, f, mid: mid > 0.35 };
+            const c = { rot, map, S, score, grid, f, mid: mid > 0.35, L: Lb };
             if (!one || (c.mid && !one.mid) || (c.mid === one.mid && grid > one.grid)) one = c;
           }
           if (one && one.grid >= GRID_MIN) { best = one; break; }
         }
         if (!best) return { ok: false, error: sawBar ? 'ตำแหน่งวงคำตอบไม่ตรงกับกระดาษ — ให้เห็นกระดาษแผ่นเดียว ครบ 4 มุม (ไม่มีกระดาษแผ่นอื่นในภาพ)' : 'อ่านทิศทางกระดาษไม่ได้ — ตรวจว่าเป็นกระดาษคำตอบของชุดนี้ และแถบดำมุมซ้ายบนไม่ถูกบัง' };
-        const f = best.f;
+        const f = best.f, L = best.L;
         const S = best.S;
         const low = [];
-        const qFills = L.q.map(q => q.b.map(([x, y]) => S.fillAt(x, y)));
+        const qFills = L.q.map(q => q.b.map(([x, y]) => S.fillAt(x, y, L.R)));
         const T = sheetThreshold([].concat(...qFills));
         const idDigits = L.id.map(col => pick(col.map(([x, y]) => S.fillAt(x, y)), Math.max(0.3, T)));
         const ans = qFills.map((fills, i) => {
@@ -405,7 +418,14 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           return p.v;
         });
         const idStr = idDigits.map(d => d.v).join('');
-        return { ok: true, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: Math.round(T * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low, quality: Math.round(best.score * 100) };
+        return { ok: true, big: L.big, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: Math.round(T * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low, quality: Math.round(best.score * 100) };
+      }
+      /** ไฟล์สแกนที่เก็บไว้ (ภาพตรงแล้ว) ใช้วงแบบไหน: ลองทั้ง 2 แบบ ดูว่าแบบไหนตรงเส้นที่พิมพ์ */
+      function bigOfImage(e, G, B) {
+        if (!canBig(e)) return false;
+        const k = G.W / B.w;
+        const S = sampler(G, (x, y) => [(x - B.x) * k, (y - B.y) * k]);
+        return gridScore(S, layout(e, true)) > gridScore(S, layout(e, false));
       }
       /** ไฟล์สแกนที่เก็บไว้ครอบส่วนไหนของกระดาษ (ดูจากสัดส่วนภาพ): รุ่นใหม่ในกรอบ 6 สี่เหลี่ยม / รุ่นก่อน 4 มุม / ทั้งหน้า */
       function frameOf(W, H) {
@@ -434,7 +454,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       }
       /** วาดรูปพร้อมวงผลตรวจ (ไว้ให้ครูดูว่าอ่านถูก) */
       function overlay(img, res, e, width) {
-        const L = layout(e);
+        const L = layout(e, res.big);
         const k = width / (img.naturalWidth || img.width);
         const c = document.createElement('canvas');
         c.width = Math.round((img.naturalWidth || img.width) * k); c.height = Math.round((img.naturalHeight || img.height) * k);
@@ -444,7 +464,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const s = k / res.scale;
         const P = (x, y) => { const [u, v] = res.map(x, y); return [u * s, v * s]; };
         const ring = (x, y, color, wdt) => {
-          const [u, v] = P(x, y), [u2] = P(x + R, y);
+          const [u, v] = P(x, y), [u2] = P(x + L.R, y);
           ctx.beginPath(); ctx.arc(u, v, Math.max(2.5, Math.abs(u2 - u) * 1.15), 0, Math.PI * 2); ctx.strokeStyle = color; ctx.lineWidth = wdt; ctx.stroke();
         };
         L.q.forEach((q, i) => {
@@ -507,7 +527,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, FID, MID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, canBig, bigOfImage, FID, MID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
