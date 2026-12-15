@@ -29,6 +29,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       const FID_SIZE = 10;
       const BAR = { x: 26, y: 12.5, w: 34, h: 4.5 };               // แถบบอกทิศ (มุมซ้ายบน)
       const R = 2.25;                                              // รัศมีวงคำตอบ
+      const GRID_MIN = 0.04;                                       // เกณฑ์ "วงตรงเส้นที่พิมพ์" (ดู gridScore)
       // ไฟล์สแกนที่เก็บ: เฉพาะในกรอบสี่เหลี่ยมดำ 4 มุม (ขอบนอก)
       const CROP = { x: FID[0][0] - FID_SIZE / 2, y: FID[0][1] - FID_SIZE / 2, w: FID[1][0] - FID[0][0] + FID_SIZE, h: FID[2][1] - FID[0][1] + FID_SIZE };
       /** ผังกระดาษของชุดข้อสอบ: ตำแหน่งวงทุกวง (มม.) */
@@ -222,7 +223,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         return Math.max(0.2, Math.min(0.42, bt));
       }
       /** หาสี่เหลี่ยมดำ 4 มุม: threshold แบบปรับตามแสง + connected components */
-      function findFiducials(G) {
+      function findFiducials(G, all) {
         const { g, W, H } = G;
         const I = new Float64Array((W + 1) * (H + 1));
         for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) { s += g[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + s; } }
@@ -263,8 +264,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           // ความเป็นสี่เหลี่ยม: วงกลมมีมุมของกรอบว่าง สี่เหลี่ยมมีมุมเต็ม (แม้เอียงเล็กน้อย)
           comps.push({ x: sx / n, y: sy / n, n, bw, bh, fill });
         }
-        if (comps.length < 4) return null;
+        if (comps.length < 4) return all ? [] : null;
         comps.sort((a, b) => b.n - a.n);
+        const cands = [];
         const top = comps.slice(0, 14);
         let best = null, bestScore = 0;
         const area = (pts) => { let s = 0; for (let i = 0; i < 4; i++) { const a = pts[i], b = pts[(i + 1) % 4]; s += a.x * b.y - b.x * a.y; } return Math.abs(s) / 2; };
@@ -299,7 +301,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           if (top.some(t => set.indexOf(t) < 0 && t.fill > 0.8 && t.n > meanN * 0.6 && t.n < meanN * 1.6 && insideQuad(o, t, sz * 0.6))) continue;
           const score = ar * sizeOk * sizeOk / ratio;
           if (score > bestScore) { bestScore = score; best = o; }
+          if (all) cands.push({ o, score });
         }
+        // all = ผู้สมัครหลายชุด (กรณีเห็นกระดาษหลายแผ่น/สี่เหลี่ยมดำจากแผ่นอื่น) เรียงจากดีสุด
+        if (all) return cands.sort((x, y) => y.score - x.score).slice(0, 6).map(c => c.o);
         return best;
       }
       function sampler(G, map) {
@@ -325,7 +330,22 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           for (let yy = y + 0.6; yy < y + h - 0.4; yy += 0.5) for (let xx = x + 0.6; xx < x + w - 0.4; xx += 0.8) { s += at(xx, yy); n++; }
           return n ? s / n : 255;
         };
-        return { at, fillAt, rectFill };
+        return { at, disc, fillAt, rectFill };
+      }
+      /** ตรวจว่าพิกัดตรงกับกระดาษจริง: เส้นขอบวงคำตอบที่พิมพ์ไว้ต้องเข้มกว่ากระดาษรอบวง
+       *  (มุมผิดแผ่น/หมุนผิด → วงไม่ตรงเส้น ค่าใกล้ 0) */
+      function gridScore(S, L) {
+        const pts = [];
+        L.q.forEach(q => q.b.forEach(b => pts.push(b)));
+        const step = Math.max(1, Math.floor(pts.length / 60));
+        let s = 0, n = 0;
+        for (let i = 0; i < pts.length; i += step) {
+          const [cx, cy] = pts[i];
+          const ring = S.disc(cx, cy, R - 0.3, R + 0.2, 0.2);
+          const out = S.disc(cx, cy, R + 0.7, R + 1.1, 0.25);
+          s += (out - ring) / Math.max(out, 1); n++;
+        }
+        return n ? s / n : 0;
       }
       /** เลือกคำตอบจากค่าความเข้มของแต่ละวง */
       function pick(fills, th) {
@@ -340,21 +360,30 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
       }
       /** อ่านกระดาษ 1 รูป → {ok, id, ans, low[], map, rot} */
       function read(G, e) {
-        const f = findFiducials(G);
-        if (!f) return { ok: false, error: 'หาสี่เหลี่ยมดำ 4 มุมไม่เจอ — ถ่ายให้เห็นมุมกระดาษครบ 4 มุม ไม่มีเงาบัง และไม่เอียงมาก' };
+        const cands = findFiducials(G, true);
+        if (!cands.length) return { ok: false, error: 'หาสี่เหลี่ยมดำ 4 มุมไม่เจอ — ถ่ายให้เห็นมุมกระดาษครบ 4 มุม ไม่มีเงาบัง และไม่เอียงมาก' };
         const L = layout(e);
-        let best = null;
-        for (let rot = 0; rot < 4; rot++) {
-          const dst = [0, 1, 2, 3].map(i => { const p = f[(i + rot) % 4]; return [p.x, p.y]; });
-          const map = homography(FID, dst);
-          if (!map) continue;
-          const S = sampler(G, map);
-          const paper = S.rectFill(120, 285.5, 60, 5);            // พื้นที่ว่างตรงข้ามแถบบอกทิศ
-          const bar = S.rectFill(BAR.x, BAR.y, BAR.w, BAR.h);
-          const score = (paper - bar) / Math.max(paper, 1);
-          if (!best || score > best.score) best = { rot, map, S, score };
+        let best = null, sawBar = false;
+        // ลองชุดมุมที่ดีที่สุดก่อน ถ้าวงคำตอบไม่ตรงเส้นที่พิมพ์ (มุมมาจากกระดาษแผ่นอื่น) → ลองชุดถัดไป
+        for (const f of cands) {
+          let one = null;
+          for (let rot = 0; rot < 4; rot++) {
+            const dst = [0, 1, 2, 3].map(i => { const p = f[(i + rot) % 4]; return [p.x, p.y]; });
+            const map = homography(FID, dst);
+            if (!map) continue;
+            const S = sampler(G, map);
+            const paper = S.rectFill(120, 285.5, 60, 5);            // พื้นที่ว่างตรงข้ามแถบบอกทิศ
+            const bar = S.rectFill(BAR.x, BAR.y, BAR.w, BAR.h);
+            const score = (paper - bar) / Math.max(paper, 1);
+            if (score < 0.25) continue;
+            sawBar = true;
+            const grid = gridScore(S, L);
+            if (!one || grid > one.grid) one = { rot, map, S, score, grid, f };
+          }
+          if (one && one.grid >= GRID_MIN) { best = one; break; }
         }
-        if (!best || best.score < 0.25) return { ok: false, error: 'อ่านทิศทางกระดาษไม่ได้ — ตรวจว่าเป็นกระดาษคำตอบของชุดนี้ และแถบดำมุมซ้ายบนไม่ถูกบัง' };
+        if (!best) return { ok: false, error: sawBar ? 'ตำแหน่งวงคำตอบไม่ตรงกับกระดาษ — ให้เห็นกระดาษแผ่นเดียว ครบ 4 มุม (ไม่มีกระดาษแผ่นอื่นในภาพ)' : 'อ่านทิศทางกระดาษไม่ได้ — ตรวจว่าเป็นกระดาษคำตอบของชุดนี้ และแถบดำมุมซ้ายบนไม่ถูกบัง' };
+        const f = best.f;
         const S = best.S;
         const low = [];
         const qFills = L.q.map(q => q.b.map(([x, y]) => S.fillAt(x, y)));
@@ -465,7 +494,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, FID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, FID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
@@ -665,6 +694,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         if (!st.armed && !st.force) { loop(); return; }
         if (gl > 0.025 && !st.force) { st.stable = 0; st.say('มีแสงสะท้อนบนกระดาษ — เอียงกระดาษเล็กน้อยหรือหลบไฟ', 'bg-amber-500/80'); loop(); return; }
         if (st.stable < 2 && !st.force) { st.say('เจอแล้ว — ถือนิ่ง ๆ', 'bg-amber-500/80'); loop(); return; }
+        st.forced = st.force;
         st.force = false;
         await capture({ cx, cy });
         loop();
@@ -730,6 +760,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const r = await readStable();
         if (!st) return;
         const res = r ? r.res : { ok: false, error: 'อ่านไม่สำเร็จ' }, cap = r && r.cap;
+        // ไม่เจอรอยฝนเลยสักข้อ: มักเป็นภาพที่อ่านผิดตำแหน่ง → ไม่บันทึกเอง (กดปุ่มกล้องถ้าเป็นกระดาษว่างจริง)
+        if (res.ok && /^-+$/.test(res.ans) && !st.forced) { res.ok = false; res.error = 'ไม่พบรอยฝนเลยสักข้อ — จัดกระดาษใหม่ (ถ้าเป็นกระดาษว่างจริง กดปุ่มกล้อง)'; }
         if (!res.ok) {
           st.busy = false; st.stable = 0;
           st.say(h(res.error).slice(0, 90), 'bg-rose-600/80');
