@@ -216,25 +216,6 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         for (let v = 250; v < 256; v++) hot += hist[v];
         return hot / n;
       }
-      /** เกณฑ์ "ฝนแล้ว" ของแผ่นนี้ (Otsu): ดินสออ่อน/เข้มต่างกันแต่ละแผ่น */
-      function sheetThreshold(all) {
-        const v = all.filter(x => x >= 0).sort((a, b) => a - b);
-        if (v.length < 8) return 0.3;
-        let best = -1, bt = 0.3;
-        const tot = v.reduce((a, b) => a + b, 0);
-        let s0 = 0;
-        for (let i = 0; i < v.length - 1; i++) {
-          s0 += v[i];
-          const n0 = i + 1, n1 = v.length - n0, m0 = s0 / n0, m1 = (tot - s0) / n1;
-          const between = n0 * n1 * (m1 - m0) * (m1 - m0);
-          if (between > best) { best = between; bt = (v[i] + v[i + 1]) / 2; }
-        }
-        // แยกกลุ่มไม่ชัด (เช่น ไม่ได้ฝนเลย) → ใช้ค่ามาตรฐาน
-        const lo = v.filter(x => x < bt), hi = v.filter(x => x >= bt);
-        const ml = lo.reduce((a, b) => a + b, 0) / Math.max(lo.length, 1), mh = hi.reduce((a, b) => a + b, 0) / Math.max(hi.length, 1);
-        if (!hi.length || mh - ml < 0.25) return 0.3;
-        return Math.max(0.2, Math.min(0.42, bt));
-      }
       /** หาสี่เหลี่ยมดำ 4 มุม: threshold แบบปรับตามแสง + connected components */
       function findFiducials(G, all) {
         const { g, W, H } = G;
@@ -345,7 +326,13 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           for (let yy = y + 0.6; yy < y + h - 0.4; yy += 0.5) for (let xx = x + 0.6; xx < x + w - 0.4; xx += 0.8) { s += at(xx, yy); n++; }
           return n ? s / n : 255;
         };
-        return { at, disc, fillAt, rectFill };
+        /** ความเข้มทั้งวง 0..0.85r เทียบกระดาษรอบวง (ฝนเป็นวงแหวนก็นับ) */
+        const markAt = (cx, cy, r0) => {
+          const r = r0 || R;
+          const ring = disc(cx, cy, r + 0.65, r + 1.0, 0.25);
+          return 1 - disc(cx, cy, 0, r * 0.85, r > R ? 0.4 : 0.3) / Math.max(ring, 1);
+        };
+        return { at, disc, fillAt, markAt, rectFill };
       }
       /** ตรวจว่าพิกัดตรงกับกระดาษจริง: เส้นขอบวงคำตอบที่พิมพ์ไว้ต้องเข้มกว่ากระดาษรอบวง
        *  (มุมผิดแผ่น/หมุนผิด → วงไม่ตรงเส้น ค่าใกล้ 0) */
@@ -362,17 +349,6 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           s += (out - ring) / Math.max(out, 1); n++;
         }
         return n ? s / n : 0;
-      }
-      /** เลือกคำตอบจากค่าความเข้มของแต่ละวง */
-      function pick(fills, th) {
-        const T = th || 0.3;
-        let mi = -1, mv = 0;
-        fills.forEach((f, i) => { if (f > mv) { mv = f; mi = i; } });
-        if (mv < T) return { v: '-', conf: 1 - mv / T };
-        const marked = fills.filter(f => f >= Math.max(T, mv * 0.6)).length;
-        if (marked > 1) return { v: '*', conf: 0 };
-        const second = fills.filter((f, i) => i !== mi).reduce((a, b) => Math.max(a, b), 0);
-        return { v: String(mi), conf: Math.min(1, (mv - second) / 0.4) };
       }
       /** อ่านกระดาษ 1 รูป → {ok, id, ans, low[], map, rot} */
       function read(G, e) {
@@ -404,21 +380,66 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
           if (one && one.grid >= GRID_MIN) { best = one; break; }
         }
         if (!best) return { ok: false, error: sawBar ? 'ตำแหน่งวงคำตอบไม่ตรงกับกระดาษ — ให้เห็นกระดาษแผ่นเดียว ครบ 4 มุม (ไม่มีกระดาษแผ่นอื่นในภาพ)' : 'อ่านทิศทางกระดาษไม่ได้ — ตรวจว่าเป็นกระดาษคำตอบของชุดนี้ และแถบดำมุมซ้ายบนไม่ถูกบัง' };
-        const f = best.f, L = best.L;
-        const S = best.S;
+        const f = best.f;
+        const m = readMarks(best.S, best.L);
+        return { ok: true, big: best.L.big, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: m.T, id: m.id, idRaw: m.idRaw, ans: m.ans, low: m.low, quality: Math.round(best.score * 100) };
+      }
+      /** อ่านวงคำตอบ/รหัส เมื่อรู้พิกัดกระดาษแล้ว */
+      function readMarks(S, L) {
+        // ความเข้มทั้งวง (รวมฝนเป็นวงแหวน/ฝนไม่เต็ม) แล้วหักค่ากลางของวงอื่นในแถวเดียวกัน
+        // → ตัวอักษร ก ข ค ง ที่พิมพ์ในวง แสง/เงา หักล้างกันเอง เหลือแต่รอยฝนจริง
+        const rowOf = (fills) => {
+          const s = fills.slice().sort((a, b) => a - b);
+          const base = s.length >= 4 ? s[Math.floor((s.length - 1) / 2)] : s[0];
+          const d = fills.map(f => f - base);
+          let mi = 0; d.forEach((x, i) => { if (x > d[mi]) mi = i; });
+          const second = d.reduce((m, x, i) => i === mi ? m : Math.max(m, x), 0);
+          return { d, mi, mv: d[mi], second };
+        };
+        const rows = L.q.map(q => rowOf(q.b.map(([x, y]) => S.markAt(x, y, L.R))));
+        const cols = L.id.map(col => rowOf(col.map(([x, y]) => S.markAt(x, y, R))));
+        // ระดับรอยฝนปกติของแผ่นนี้ (คนฝนอ่อน/เข้มต่างกัน)
+        const mvs = rows.concat(cols).map(r => r.mv).filter(v => v >= 0.05).sort((a, b) => a - b);
+        const strong = mvs.length ? Math.min(0.5, Math.max(0.15, mvs[Math.floor(mvs.length * 0.75)])) : 0.3;
+        const A = Math.max(0.05, strong * 0.2);
         const low = [];
-        const qFills = L.q.map(q => q.b.map(([x, y]) => S.fillAt(x, y, L.R)));
-        const T = sheetThreshold([].concat(...qFills));
-        const idDigits = L.id.map(col => pick(col.map(([x, y]) => S.fillAt(x, y)), Math.max(0.3, T)));
-        const ans = qFills.map((fills, i) => {
-          const p = pick(fills, T);
-          if (p.v !== '-' && p.conf < 0.35) low.push(i);
-          // ใกล้เกณฑ์มาก (ฝนจาง/ลบไม่หมด) → ให้ตรวจซ้ำ
-          else if (p.v === '-' && fills.some(f => f > T * 0.75)) low.push(i);
-          return p.v;
+        const ans = rows.map((r, i) => {
+          if (r.mv < A) { if (r.mv >= A * 0.6) low.push(i); return '-'; }
+          if (r.d.filter(x => x >= Math.max(A, r.mv * 0.6)).length > 1) return '*';
+          if (r.mv < strong * 0.35 || r.second >= Math.max(A * 0.7, r.mv * 0.3)) low.push(i);
+          return String(r.mi);
         });
-        const idStr = idDigits.map(d => d.v).join('');
-        return { ok: true, big: L.big, rot: best.rot, map: best.map, quad: f.map(p => ({ x: p.x, y: p.y })), T: Math.round(T * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low, quality: Math.round(best.score * 100) };
+        const idStr = cols.map(r => r.mv < Math.max(0.08, strong * 0.25) ? '-' : r.d.filter(x => x >= r.mv * 0.6).length > 1 ? '*' : String(r.mi)).join('');
+        return { T: Math.round(A * 100) / 100, id: /^\d+$/.test(idStr) ? idStr : '', idRaw: idStr, ans: ans.join(''), low };
+      }
+      /** ตรวจจากไฟล์สแกนที่ดัดตรงแล้ว (ภาพในกรอบ 6 สี่เหลี่ยม) — ภาพเดียวกับที่เก็บลง Drive */
+      function readDoc(G, e, big) {
+        const B = frameOf(G.W, G.H), k = G.W / B.w;
+        const S = sampler(G, (x, y) => [(x - B.x) * k, (y - B.y) * k]);
+        const L = layout(e, big == null ? bigOfImage(e, G, B) : !!big);
+        return Object.assign({ ok: true, big: L.big }, readMarks(S, L));
+      }
+      /** วาดผลตรวจทับไฟล์สแกน (ภาพในกรอบ): เขียว = ถูก · แดง = ผิด · ฟ้า = เฉลย · จุดส้ม = ควรตรวจซ้ำ */
+      function overlayDoc(img, res, e, width) {
+        const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height;
+        const c = document.createElement('canvas');
+        c.width = Math.round(width); c.height = Math.round(H0 * width / W0);
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const B = frameOf(W0, H0), k = c.width / B.w, L = layout(e, res.big);
+        const P = (x, y) => [(x - B.x) * k, (y - B.y) * k];
+        const ring = (x, y, color, wdt) => { const [u, v] = P(x, y); ctx.beginPath(); ctx.arc(u, v, Math.max(2.5, L.R * k * 1.15), 0, Math.PI * 2); ctx.strokeStyle = color; ctx.lineWidth = wdt; ctx.stroke(); };
+        const lw = Math.max(1.2, c.width / 450);
+        L.q.forEach((q, i) => {
+          const a = res.ans.charAt(i), key = (e.key[i] || []);
+          q.b.forEach(([x, y], j) => {
+            if (a === String(j)) ring(x, y, e.cancel[i] || key.indexOf(j) >= 0 ? '#16a34a' : '#dc2626', lw * 1.8);
+            else if (key.indexOf(j) >= 0 && !e.cancel[i]) ring(x, y, '#2563eb', lw);
+          });
+          if (a === '*' || res.low.indexOf(i) >= 0) { const [u, v] = P(q.numX - 3.5, q.y); ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(u, v, Math.max(3, lw * 2.5), 0, Math.PI * 2); ctx.fill(); }
+        });
+        L.id.forEach((col, kk) => { const d = res.idRaw.charAt(kk); if (/\d/.test(d)) ring(col[Number(d)][0], col[Number(d)][1], '#7c3aed', lw * 1.6); });
+        return c;
       }
       /** ไฟล์สแกนที่เก็บไว้ (ภาพตรงแล้ว) ใช้วงแบบไหน: ลองทั้ง 2 แบบ ดูว่าแบบไหนตรงเส้นที่พิมพ์ */
       function bigOfImage(e, G, B) {
@@ -527,7 +548,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, overlay, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, canBig, bigOfImage, FID, MID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, readDoc, readMarks, overlay, overlayDoc, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, canBig, bigOfImage, FID, MID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
@@ -569,14 +590,28 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         });
       }
       /** ภาพเอกสารดัดตรง (JPEG dataURL) จาก canvas ภาพเต็ม */
-      async function docURL(cap, res, outW) {
+      async function docCanvas(cap, res, outW) {
         const d = cap.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cap.width, cap.height).data;
         const x = await run({ cmd: 'warp', d, W: cap.width, H: cap.height, quad: res.quad, rot: res.rot, scale: res.scale, outW: outW || 1240 });
         const c = document.createElement('canvas'); c.width = x.W; c.height = x.H;
         const ctx = c.getContext('2d'); const id = ctx.createImageData(x.W, x.H); id.data.set(new Uint8ClampedArray(x.buf)); ctx.putImageData(id, 0, 0);
-        return c.toDataURL('image/jpeg', 0.72);
+        return c;
       }
-      return { run, docURL };
+      async function docURL(cap, res, outW) { return (await docCanvas(cap, res, outW)).toDataURL('image/jpeg', 0.72); }
+      /** ดัดเป็นไฟล์สแกน (เฉพาะในกรอบ) แล้วตรวจจากภาพนั้น — ผลตรวจ = ภาพที่เก็บไว้
+       *  res ถูกแทนด้วยผลจากไฟล์สแกน · คืน canvas ไฟล์สแกน (ทำไม่ได้ → null ใช้ผลเดิม) */
+      async function docRead(src, res, e) {
+        let doc = null;
+        try { doc = src.getContext && res.quad ? await docCanvas(src, { quad: res.quad, rot: res.rot, scale: res.scale }, 1240) : OMR.warp(src, res, 1240); } catch (_) { return null; }
+        try {
+          const d = doc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.width, doc.height).data;
+          const r = OMR.readDoc(OMR.grayFrom(d, doc.width, doc.height), e, res.big);
+          res.ans = r.ans; res.low = r.low; res.T = r.T; res.fromDoc = true;
+          if (r.id) { res.id = r.id; res.idRaw = r.idRaw; } else if (!res.id) res.idRaw = r.idRaw;
+        } catch (_) {}
+        return doc;
+      }
+      return { run, docURL, docCanvas, docRead };
     })();
 
     /* =========================================================
@@ -931,6 +966,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
   }
   /** อ่านได้ → แจ้งผลทันที (จับคู่ชื่อ/คิดคะแนนเอง) แล้วส่งเข้าแอปเบื้องหลัง ไม่ต้องรอ */
   async function onCapture(res, cap) {
+    const doc = await OMRW.docRead(cap, res, E);          // ตรวจจากไฟล์สแกน (ภาพเดียวกับที่เก็บ)
     const key = E.idMode === 'no' ? (res.id ? String(Number(res.id)) : '') : res.id;
     const who = ids ? ids[key] : null;
     const ptsOf = (a) => { const c = score(a); return `${c.scaled}${E.scaleTo ? '/' + E.scaleTo : ''}`; };
@@ -950,9 +986,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
     const p = pend[id] = { msg, at: Date.now(), ready: false };
     // ภาพย่อ + ภาพเอกสาร (ทำใน Worker) แล้วค่อยส่ง
     let view = null;
-    try { view = OMR.overlay(cap, res, E, 600).toDataURL('image/jpeg', 0.75); } catch (_) {}
-    OMRW.docURL(cap, { quad: res.quad, rot: res.rot, scale: res.scale }, 1240).catch(() => null).then(doc => {
-      msg.view = view; msg.doc = doc; p.ready = true; p.at = Date.now(); post(msg);
+    try { view = (doc ? OMR.overlayDoc(doc, res, E, 600) : OMR.overlay(cap, res, E, 600)).toDataURL('image/jpeg', 0.75); } catch (_) {}
+    (doc ? new Promise(ok => setTimeout(() => { try { ok(doc.toDataURL('image/jpeg', 0.72)); } catch (_) { ok(null); } }, 30))
+      : OMRW.docURL(cap, { quad: res.quad, rot: res.rot, scale: res.scale }, 1240).catch(() => null)).then(d => {
+      msg.view = view; msg.doc = d; p.ready = true; p.at = Date.now(); post(msg);
     });
     refresh();
     const sc = score(res.ans);
