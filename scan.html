@@ -84,15 +84,25 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         if (e._logoSrc) g += `<image href="${e._logoSrc}" x="${hx}" y="19" width="13" height="13" preserveAspectRatio="xMidYMid meet"/>`;
         g += t(tx, 27, e.name, fitSize(e.name, 5.2, hx + hw - tx), 'font-weight="700"');
         if (e.subject) g += t(tx, 33, e.subject, fitSize(e.subject, 3.4, hx + hw - tx), 'fill="#444"');
-        const line = (y, label, val) => {
+        const line = (y, label, val, x2) => {
+          x2 = x2 || hx + hw;
           g += t(hx, y, label, 3.3, 'fill="#333"');
-          g += `<line x1="${hx + 17}" y1="${y + 0.8}" x2="${hx + hw}" y2="${y + 0.8}" stroke="#999" stroke-width="0.25"/>`;
-          if (val) g += t(hx + 18, y - 0.4, val, fitSize(val, 3.8, hw - 18), 'font-weight="700"');
+          g += `<line x1="${hx + 17}" y1="${y + 0.8}" x2="${x2}" y2="${y + 0.8}" stroke="#999" stroke-width="0.25"/>`;
+          if (val) g += t(hx + 18, y - 0.4, val, fitSize(val, 3.8, x2 - hx - 18), 'font-weight="700"');
         };
         line(42, 'ชื่อ-สกุล', stu ? stu.name : '');
         line(50, 'ห้อง', stu ? stu.roomName : '');
         line(58, 'เลขที่', stu ? String(stu.no) : '');
-        line(66, e.idMode === 'no' ? 'รหัสชุด' : 'รหัสนักเรียน', stu ? (e.idMode === 'no' ? '' : String(stu.code || '')) : '');
+        const idLine = [66, e.idMode === 'no' ? 'รหัสชุด' : 'รหัสนักเรียน', stu ? (e.idMode === 'no' ? '' : String(stu.code || '')) : ''];
+        if (e._sign) {
+          // เลือกได้ตอนพิมพ์: ช่องลงลายมือชื่อ แถวเดียวกับรหัสนักเรียน (ครึ่งขวา)
+          const mid = hx + Math.round(hw * 0.48);
+          line(idLine[0], idLine[1], idLine[2], mid - 3);
+          g += t(mid, 66, 'ลงลายมือชื่อ', 3.3, 'fill="#333"');
+          g += `<line x1="${mid + 19}" y1="66.8" x2="${hx + hw}" y2="66.8" stroke="#999" stroke-width="0.25"/>`;
+        } else line(idLine[0], idLine[1], idLine[2]);
+        // เลือกได้ตอนพิมพ์: "เลขที่ ......" มุมขวาบน ให้นักเรียนเขียนเอง (เผื่อเลขที่เลื่อนเพราะย้ายเข้า-ออก)
+        if (e._noBox) g += t(186, 19.5, 'เลขที่ ......................', 3, 'text-anchor="end" fill="#333"');
         // คำแนะนำ
         g += `<rect x="${hx}" y="72" width="${hw}" height="17" rx="1.5" fill="#f5f5f5" stroke="#ccc" stroke-width="0.25"/>`;
         // คำชี้แจง: ครูแก้ได้ในแท็บตั้งค่า (2 บรรทัด) · เว้นว่าง = ข้อความมาตรฐาน
@@ -419,7 +429,28 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const L = layout(e, big == null ? bigOfImage(e, G, B) : !!big);
         return Object.assign({ ok: true, big: L.big }, readMarks(S, L));
       }
-      /** วาดผลตรวจทับไฟล์สแกน (ภาพในกรอบ): เขียว = ถูก · แดง = ผิด · ฟ้า = เฉลย · จุดส้ม = ควรตรวจซ้ำ */
+      /** วาดผลตรวจรายข้อ (แบบ ZipGrade): วงเขียว = ตอบถูก · วงแดง = ตอบผิด · วงเหลือง = เฉลย (เมื่อตอบผิด/ไม่ตอบ)
+       *  ท้ายแถว ✓ ถูก / ✗ ผิด · จุดส้มหน้าเลขข้อ = ควรตรวจซ้ำ · P(mm) → px, s = px ต่อ mm */
+      function drawMarks(ctx, P, s, L, e, ans, low) {
+        const lw = Math.max(1.2, s * 0.35);
+        const ring = (x, y, col, w) => { const [u, v] = P(x, y); ctx.beginPath(); ctx.arc(u, v, Math.max(2.5, L.R * s * 1.2), 0, Math.PI * 2); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); };
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.font = `bold ${Math.max(9, Math.round(L.R * s * 1.7))}px sans-serif`;
+        L.q.forEach((q, i) => {
+          const a = ans.charAt(i), key = e.key[i] || [], cx = !!e.cancel[i];
+          const mine = /^\d$/.test(a) ? Number(a) : -1;
+          const ok = cx || (mine >= 0 && key.indexOf(mine) >= 0);
+          q.b.forEach(([x, y], j) => {
+            if (j === mine) ring(x, y, ok ? '#16a34a' : '#dc2626', lw * 1.8);
+            else if (!ok && key.indexOf(j) >= 0) ring(x, y, '#eab308', lw * 1.6);
+          });
+          const last = q.b[q.b.length - 1], [u, v] = P(last[0] + L.R + 2, q.y);
+          ctx.fillStyle = cx ? '#94a3b8' : ok ? '#16a34a' : '#dc2626';
+          ctx.fillText(cx ? '\u2013' : ok ? '\u2713' : '\u2717', u, v);
+          if (a === '*' || (low || []).indexOf(i) >= 0) { const [u2, v2] = P(q.numX - 3.5, q.y); ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(u2, v2, Math.max(3, lw * 2.5), 0, Math.PI * 2); ctx.fill(); }
+        });
+      }
+      /** วาดผลตรวจทับไฟล์สแกน (ภาพในกรอบ) */
       function overlayDoc(img, res, e, width) {
         const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height;
         const c = document.createElement('canvas');
@@ -430,14 +461,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const P = (x, y) => [(x - B.x) * k, (y - B.y) * k];
         const ring = (x, y, color, wdt) => { const [u, v] = P(x, y); ctx.beginPath(); ctx.arc(u, v, Math.max(2.5, L.R * k * 1.15), 0, Math.PI * 2); ctx.strokeStyle = color; ctx.lineWidth = wdt; ctx.stroke(); };
         const lw = Math.max(1.2, c.width / 450);
-        L.q.forEach((q, i) => {
-          const a = res.ans.charAt(i), key = (e.key[i] || []);
-          q.b.forEach(([x, y], j) => {
-            if (a === String(j)) ring(x, y, e.cancel[i] || key.indexOf(j) >= 0 ? '#16a34a' : '#dc2626', lw * 1.8);
-            else if (key.indexOf(j) >= 0 && !e.cancel[i]) ring(x, y, '#2563eb', lw);
-          });
-          if (a === '*' || res.low.indexOf(i) >= 0) { const [u, v] = P(q.numX - 3.5, q.y); ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(u, v, Math.max(3, lw * 2.5), 0, Math.PI * 2); ctx.fill(); }
-        });
+        drawMarks(ctx, P, k, L, e, res.ans, res.low);
         L.id.forEach((col, kk) => { const d = res.idRaw.charAt(kk); if (/\d/.test(d)) ring(col[Number(d)][0], col[Number(d)][1], '#7c3aed', lw * 1.6); });
         return c;
       }
@@ -548,7 +572,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         }
         return { data: o, W, H };
       }
-      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, readDoc, readMarks, overlay, overlayDoc, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, canBig, bigOfImage, FID, MID, BAR, R, PAGE, CROP };
+      return { LABELS, layout, sheetSvg, printSheets, loadImage, toGray, grayFrom, glare, read, readDoc, readMarks, overlay, overlayDoc, drawMarks, homography, mapFor, findFiducials, warp, warpData, issues, gridScore, sampler, frameOf, canBig, bigOfImage, FID, MID, BAR, R, PAGE, CROP };
     };
     const OMR = OMR_FACTORY();
     /** งานหนัก (หา 4 มุม / อ่าน / ดัดภาพ) ใน Web Worker · ใช้ไม่ได้ → ทำในหน้าเว็บแทน (ผลเหมือนกัน) */
