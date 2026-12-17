@@ -658,6 +658,10 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
               <div class="lv-msg rounded-full bg-white/15 px-4 py-2 text-center text-base">กำลังเปิดกล้อง...</div>
               <button type="button" class="lv-shot w-14 h-14 rounded-full border-4 border-white bg-white/20 shrink-0" title="ถ่ายเดี๋ยวนี้"><i class="fa-solid fa-camera"></i></button>
             </div>
+            <div class="flex items-center justify-center gap-3 mt-3">
+              <button type="button" class="lv-back rounded-full bg-white/15 hover:bg-white/25 px-4 py-2.5 text-sm font-semibold"><i class="fa-solid fa-arrow-left mr-1"></i>กลับหน้ากระดาษ/สแกน</button>
+              ${opts.onSave ? '<button type="button" class="lv-save rounded-full bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 text-sm font-bold"><i class="fa-solid fa-floppy-disk mr-1"></i>บันทึก</button>' : ''}
+            </div>
           </div>`;
         document.body.appendChild(ov);
         const v = ov.querySelector('video'), cv = ov.querySelector('.lv-cv'), msg = ov.querySelector('.lv-msg');
@@ -665,6 +669,13 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
         const say = (t, cls) => { msg.className = `lv-msg rounded-full px-4 py-2 text-center text-base ${cls || 'bg-white/15'}`; msg.innerHTML = t; };
         st.say = say;
         ov.querySelector('.lv-x').onclick = () => close();
+        ov.querySelector('.lv-back').onclick = () => close();
+        const svb = ov.querySelector('.lv-save');
+        if (svb) svb.onclick = async () => {
+          svb.disabled = true;
+          try { const t = await opts.onSave(); if (t) note(t, 'ok'); } catch (err) { note(String(err && err.message || err), 'err'); }
+          svb.disabled = false;
+        };
         ov.querySelector('.lv-shot').onclick = () => { st.force = true; st.armed = true; };
         try { st.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {}
         try {
@@ -1009,6 +1020,13 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
   }
   $('go').onclick = () => LIVE.open({
     e: E, title, sub: subText(), onCapture,
+    // ส่งแผ่นที่ยังรอเข้าแอปซ้ำทันที
+    onSave: () => {
+      let n = 0;
+      Object.keys(pend).forEach(k => { const p = pend[k]; if (p.ready) { p.at = Date.now(); post(p.msg); n++; } });
+      refresh();
+      return n ? `ส่งเข้าแอปอีกครั้ง ${n} แผ่น — รอแอปบันทึก` : (nPend() ? 'กำลังเตรียมภาพ รอสักครู่' : `บันทึกครบแล้ว ${okCount} แผ่น`);
+    },
     onClose: () => { $('sub').textContent = `${title} · ${subText()}`; },
     onBlocked: (err) => { $('msg').textContent = 'เปิดกล้องไม่ได้: ' + (err && (err.message || err.name)) + ' — อนุญาตการใช้กล้องในการตั้งค่าเบราว์เซอร์ แล้วลองใหม่'; }
   });
